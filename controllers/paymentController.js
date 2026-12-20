@@ -140,12 +140,28 @@ exports.verifyPayment = async (req, res) => {
 };
 
 exports.razorpayWebhook = async (req, res) => {
+    console.log('[Razorpay webhook] Request received');
+
+    if (!Buffer.isBuffer(req.body)) {
+        console.error('[Razorpay webhook] Signature verification failed: raw request body unavailable');
+        return res.status(400).send('Invalid webhook body');
+    }
+
     const signature = req.headers['x-razorpay-signature'];
 
-    const expectedSignature = crypto
-        .createHmac('sha256', process.env.RAZORPAY_WEBHOOK_SECRET)
-        .update(req.body)
-        .digest('hex');
+    let expectedSignature;
+    try {
+        expectedSignature = crypto
+            .createHmac('sha256', process.env.RAZORPAY_WEBHOOK_SECRET)
+            .update(req.body)
+            .digest('hex');
+    } catch (error) {
+        const details = error instanceof Error
+            ? `${error.name}: ${error.message}`
+            : 'Unknown error';
+        console.error('[Razorpay webhook] Signature verification failed:', details);
+        return res.status(500).send('Webhook signature verification unavailable');
+    }
 
     const first = Buffer.from(signature || '');
     const second = Buffer.from(expectedSignature);
@@ -154,11 +170,30 @@ exports.razorpayWebhook = async (req, res) => {
         first.length !== second.length ||
         !crypto.timingSafeEqual(first, second)
     ) {
+        console.warn('[Razorpay webhook] Signature verification failed');
         return res.status(400).send('Invalid webhook signature');
     }
 
-    const event = JSON.parse(req.body.toString());
-    const paymentEntity = event.payload?.payment?.entity;
+    console.log('[Razorpay webhook] Signature verification succeeded');
+
+    let event;
+    try {
+        event = JSON.parse(req.body.toString());
+    } catch (error) {
+        const details = error instanceof Error
+            ? `${error.name}: ${error.message}`
+            : 'Unknown parsing error';
+        console.error('[Razorpay webhook] Payload parsing failed:', details);
+        return res.status(400).send('Invalid webhook JSON');
+    }
+
+    const eventType = typeof event?.event === 'string' &&
+        /^[a-z0-9._-]{1,64}$/i.test(event.event)
+        ? event.event
+        : 'unknown';
+    console.log('[Razorpay webhook] Event type:', eventType);
+
+    const paymentEntity = event?.payload?.payment?.entity;
 
     if (!paymentEntity) {
         return res.json({ received: true });
@@ -209,6 +244,10 @@ exports.razorpayWebhook = async (req, res) => {
 
         res.json({ received: true });
     } catch (error) {
+        const details = error instanceof Error
+            ? `${error.name}: ${error.message}`
+            : 'Unknown error';
+        console.error('[Razorpay webhook] Processing failed:', details);
         res.status(500).json({
             message: 'Webhook processing failed'
         });
